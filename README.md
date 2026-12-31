@@ -10,9 +10,9 @@ The central idea is simple. Fine-tuning makes the model a **specialist**: better
 | Our LoRA (A2) alone, greedy | 0.454 | 0.638 | 0.338 | 0.441 |
 | Base, vote of 8 | 0.496 | 0.500 | 0.338 | 0.657 |
 | **A2 + base pooled vote, 8 + 8 answers** | **0.603** | 0.650 | 0.475 | 0.682 |
-| solve.py policy: greedy pair, then 2 + 2 rounds only for unsettled puzzles (simulated) | 0.597 | 0.656 | 0.487 | 0.648 |
+| solve.py policy: greedy pair, then up to 3 rounds of 2 + 2 for unsettled puzzles only (simulated, 8.1 answers/puzzle) | 0.592 | 0.650 | 0.475 | 0.650 |
 
-The objective is the competition's weighted geometric mean over splits, computed with the official `evaluate.py`. Single-model rows come from `src/vllm_gen.py` runs. Pooled rows come from `tools/sim_policy.py`, which re-votes the same cached generations without a GPU. All numbers are in `results/`; each row points to its source.
+The objective is the competition's weighted geometric mean over splits, computed with the official `evaluate.py`. Single-model rows come from `src/vllm_gen.py` runs. Pooled rows re-vote the cached generations in `results/cached_generations/` on CPU (`tools/replay_policies.py`, `tools/sim_policy.py`). The 0.603 pool counts adapter and base answers equally (ties go to the adapter). solve.py weighs adapter answers 1.25, which scores 0.596 in the full pool. All numbers are in `results/`; each row points to its source.
 
 ## Run it (organiser command)
 
@@ -23,15 +23,15 @@ python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weight
 
 - `weights/base` = official Qwen3-1.7B. `weights/adapter` = our LoRA. See Weights below.
 - Offline. vLLM backend, with automatic fallback to transformers + PEFT if vLLM fails.
-- Writes `predictions.csv`, `generations.jsonl` (every generation with its token count) and `run_info.json` (parameter count, SHA-256 of every weight file, config, versions). All three are rewritten after every round, so a stop at any time leaves valid files.
+- Writes `predictions.csv`, `generations.jsonl` (every generation with its token count) and `run_info.json` (parameter count, SHA-256 of every weight file, config, versions). Files are written atomically (temporary file, then rename) after every round-1 batch and after every round.
 - Every generation is at most 1024 new tokens. One fixed system prompt for all puzzles. The answer is the model's last `ANSWER:` line; no solver, retrieval, lookup or code execution.
 
 ### What solve.py does
 1. **Round 1:** greedy answer from the adapter (specialist) and from the base (generalist) for every puzzle, in one mixed vLLM batch.
 2. A puzzle is **settled** when its leading answer is ahead by vote weight ≥ 2. After round 1 this means both models agree, which is about 1 puzzle in 3.
-3. **Rounds 2–4:** only unsettled puzzles get 2 more sampled answers from each model (T = 0.7, top-p 0.95, top-k 20).
+3. **Rounds 2–4:** only unsettled puzzles get 2 more sampled answers from each model (T = 0.7, top-p 0.95, top-k 20). Each round uses new sampling seeds (0–1, 2–3, 4–5), so no round repeats an earlier one.
 4. **Answer:** weighted majority over all answers (adapter answers weigh 1.25, so ties go to the specialist).
-5. **Time guard:** no new round after 95 min. A round in progress stops at 95 min (shortest puzzles first). Hard stop 112 min. Tested at 2,000 puzzles on a Kaggle T4: valid output, round 1 alone takes 39 min there. The RTX 4000 Ada is faster, so more rounds fit.
+5. **Time guard:** before each batch, solve.py estimates the batch's time from the slowest batch so far, plus 30%. Rounds 2–4 stop by 95 min and round 1 by 110 min. Round-1 timing check on a Kaggle T4 (2,000 puzzles = the 1,000 dev questions twice): valid output, round 1 takes 39 min. Extra rounds on the RTX 4000 Ada are expected but not verified.
 
 All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json` next to it can override them.
 
@@ -39,7 +39,7 @@ All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json
 - Base: Qwen3-1.7B, Apache-2.0. Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1` (same weights as Hugging Face `Qwen/Qwen3-1.7B`).
 - Adapter: Kaggle dataset `luka004/sbbr-final-adapter`, version 1 (private until organisers say otherwise).
 - Parameter count: **1,738,007,552** = 1,720,574,976 base (tied embeddings counted once) + 17,432,576 LoRA.
-- SHA-256 of every file: `logs/weight_hashes.txt`.
+- SHA-256 of the three weight files: `logs/weight_hashes.txt` (exactly what `run_info.json` reports). Notes: `logs/weight_notes.md`.
 
 ## Training (reproducible on free Kaggle T4 × 2)
 Final adapter = **Run A2**: LoRA r 16, alpha 32, all linear layers. Trained on 8,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runA2/selected_ids.txt`) with the kit's gold solutions. 1 epoch, lr 5 × 10⁻⁵ cosine, micro-batch 4 × grad-accum 2 × 2 GPUs (effective batch 16), max length 1536, fp16, 500 steps. Took 35.5 min on 2 × T4 (1.28 GPU-hours).
@@ -64,7 +64,7 @@ The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, w
 ## Proxy evaluation
 `tools/build_proxy.py` builds `data_eval/tune.jsonl` (680) and `data_eval/confirm.jsonl` (980, held out):
 - seen = kit dev puzzles of difficulty 1–2, harder = difficulty 3
-- unseen = 11 BIG-Bench Hard tasks, chosen so no task matches a kit family
+- unseen = 11 BIG-Bench Hard tasks. None is a kit family, but some are related (arithmetic, navigation, dates).
 
 ## Data and models used (all disclosed)
 - Kit `train.jsonl` / `dev.jsonl` (organisers).
@@ -84,7 +84,7 @@ The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, w
 | `kaggle_jobs/` | the exact Kaggle job scripts (`header.py` + one body per experiment) |
 | `data_eval/`, `data_extra/`, `data_rft/` | proxy sets, extra question pools, self-distillation training sets |
 | `logs/` | final training logs, hashes, 2,000-puzzle rehearsal `run_info.json` |
-| `results/` | `ablations.csv` (every checkpoint scored), `voting_policies.csv` |
+| `results/` | `ablations.csv` (every checkpoint scored), `voting_policies.csv` (with sources), `cached_generations/` (inputs to the pooled results), replay and error-analysis outputs |
 | `kit/` | organisers' starter kit code (evaluate, validate, baseline solve/train), unchanged |
 
-Credits: starter kit by the organisers; Qwen3 by the Qwen team; BIG-Bench Hard (Suzgun et al.); GSM8K (Cobbe et al.).
+Third-party licences: `LICENSES/`. Credits: starter kit by the organisers; Qwen3 by the Qwen team; BIG-Bench Hard (Suzgun et al.); GSM8K (Cobbe et al.).

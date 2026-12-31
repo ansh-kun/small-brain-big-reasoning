@@ -1,0 +1,22 @@
+greedy agree fraction 0.34
+gate greedy agree, else greedy+1+1 pool                 obj=0.4987 gens/puzzle=3.32 {'seen': 0.637, 'harder': 0.35, 'unseen': 0.541}
+gate greedy agree, else greedy+2+2 pool                 obj=0.5424 gens/puzzle=4.64 {'seen': 0.619, 'harder': 0.438, 'unseen': 0.577}
+gate greedy agree, else greedy+3+3 pool                 obj=0.5685 gens/puzzle=5.96 {'seen': 0.631, 'harder': 0.463, 'unseen': 0.614}
+gate greedy agree, else greedy+4+4 pool                 obj=0.5550 gens/puzzle=7.28 {'seen': 0.65, 'harder': 0.413, 'unseen': 0.616}
+gate greedy agree, else greedy+6+6 pool                 obj=0.5908 gens/puzzle=9.92 {'seen': 0.65, 'harder': 0.475, 'unseen': 0.648}
+gate greedy agree, else greedy+8+8 pool                 obj=0.5946 gens/puzzle=12.56 {'seen': 0.656, 'harder': 0.487, 'unseen': 0.641}
+no gate greedy+2+2                                      obj=0.5440 gens/puzzle=6.00 {'seen': 0.625, 'harder': 0.438, 'unseen': 0.577}
+no gate greedy+4+4                                      obj=0.5531 gens/puzzle=10.00 {'seen': 0.656, 'harder': 0.4, 'unseen': 0.62}
+sequential margin 1.0                                   obj=0.5971 gens/puzzle=9.05 {'seen': 0.656, 'harder': 0.487, 'unseen': 0.648}
+sequential margin 1.5                                   obj=0.5955 gens/puzzle=10.03 {'seen': 0.656, 'harder': 0.487, 'unseen': 0.643}
+sequential margin 2.0                                   obj=0.5946 gens/puzzle=11.04 {'seen': 0.656, 'harder': 0.487, 'unseen': 0.641}
+full pool 8+8 weight 1.0                                obj=0.6030 gens/puzzle=16.00 {'seen': 0.65, 'harder': 0.475, 'unseen': 0.682}
+full pool 8+8 + greedy pair weight 1.0                  obj=0.6030 gens/puzzle=18.00 {'seen': 0.656, 'harder': 0.487, 'unseen': 0.664}
+full pool 8+8 weight 1.1                                obj=0.5989 gens/puzzle=16.00 {'seen': 0.644, 'harder': 0.475, 'unseen': 0.675}
+full pool 8+8 + greedy pair weight 1.1                  obj=0.5975 gens/puzzle=18.00 {'seen': 0.656, 'harder': 0.475, 'unseen': 0.661}
+full pool 8+8 weight 1.25                               obj=0.5956 gens/puzzle=16.00 {'seen': 0.644, 'harder': 0.475, 'unseen': 0.666}
+full pool 8+8 + greedy pair weight 1.25                 obj=0.5925 gens/puzzle=18.00 {'seen': 0.656, 'harder': 0.475, 'unseen': 0.648}
+full pool 8+8 weight 1.5                                obj=0.5916 gens/puzzle=16.00 {'seen': 0.65, 'harder': 0.475, 'unseen': 0.65}
+full pool 8+8 + greedy pair weight 1.5                  obj=0.5966 gens/puzzle=18.00 {'seen': 0.681, 'harder': 0.475, 'unseen': 0.641}
+solve.py exact policy (3 sampled rounds) weight 1.0     obj=0.5886 gens/puzzle=7.47 {'seen': 0.656, 'harder': 0.463, 'unseen': 0.65}
+solve.py exact policy (3 sampled rounds) weight 1.25    obj=0.5916 gens/puzzle=8.09 {'seen': 0.65, 'harder': 0.475, 'unseen': 0.65}

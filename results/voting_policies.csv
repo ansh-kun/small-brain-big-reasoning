@@ -1,12 +1,13 @@
-policy,generations_per_puzzle,objective,seen,harder,unseen,adapter
-A2 adapter greedy,1,0.4138,0.556,0.312,0.409,A2
-base greedy,1,0.4367,0.431,0.300,0.584,-
-base vote of 8,8,0.5083,0.512,0.350,0.668,-
-A2 vote of 8,8,0.5126,0.606,0.438,0.509,A2
-pool 2 adapter + 2 base,4,0.5173,0.581,0.388,0.589,A2
-pool 4 adapter + 4 base,8,0.5789,0.656,0.438,0.650,A2
-pool 8 adapter + 8 base,16,0.6030,0.650,0.475,0.682,A2
-gate on greedy agreement then greedy+3+3,5.96,0.5685,0.631,0.463,0.614,A2
-gate then sequential 2+2 rounds stop at margin 2 (solve.py),9.05,0.5971,0.656,0.487,0.648,A2
-pool 8 adapter + 8 base,16,0.5909,0.644,0.463,0.666,A
-weighted pool adapter x1.5,16,0.5975,0.662,0.475,0.657,A
+policy,answers_per_puzzle,objective,seen,harder,unseen,vote_rule,source
+A2 adapter greedy (repeat run used for all pooled rows),1,0.4511,0.6438,0.3375,0.4295,official,results/cached_generations/A2_greedy_tune.jsonl (vllm_gen summary)
+A2 adapter greedy (first run; same adapter hash),1,0.4545,0.6375,0.3375,0.4409,official,logs: Run A2 job eval (vLLM batching makes repeats differ by ~0.003)
+base greedy,1,0.4367,0.4313,0.3000,0.5841,official,results/cached_generations/base_greedy_tune.jsonl
+base vote of 8 (exact-string majority),8,0.4956,0.5000,0.3375,0.6568,exact string,vllm_gen summary
+base vote of 8 (normalised majority),8,0.5083,0.512,0.350,0.668,normalised,tools/sim_policy.py
+A2 vote of 8,8,0.5126,0.6062,0.4375,0.5091,exact string,vllm_gen summary
+pool 2 adapter + 2 base,4,0.5173,0.581,0.388,0.589,normalised equal weight,tools/sim_policy.py
+pool 4 adapter + 4 base,8,0.5789,0.656,0.438,0.650,normalised equal weight,tools/sim_policy.py
+pool 8 adapter + 8 base (equal weight; ties to adapter),16,0.6030,0.650,0.475,0.682,normalised equal weight,tools/replay_policies.py
+pool 8 adapter + 8 base (adapter weight 1.25),16,0.5956,0.644,0.475,0.666,normalised weighted,tools/replay_policies.py; used for report section 5
+solve.py policy (weight 1.25): greedy pair then up to 3 rounds of 2+2 until settled,8.09,0.5916,0.650,0.475,0.650,normalised weighted,tools/replay_policies.py
+solve.py policy with weight 1.0,7.47,0.5886,0.656,0.463,0.650,normalised weighted,tools/replay_policies.py

@@ -35,10 +35,10 @@ DEFAULT_CFG = {
     "adapter_weight": 1.25,
     "settle_margin": 2.0,         # stop sampling a puzzle once its leading answer is ahead by this much weight       # vote weight of an adapter answer (base answer = 1.0); >1 breaks ties toward adapter
     "optional_pass_deadline_s": 95 * 60,   # no optional batch starts after this
-    "hard_deadline_s": 112 * 60,           # nothing starts after this
+    "hard_deadline_s": 110 * 60,           # nothing starts after this
     "seed": 0,
     "backend": "auto",          # auto = vLLM if it loads, else transformers
-    "vllm_chunk": 512,          # prompts per vLLM call (deadline checked between calls)
+    "vllm_chunk": 256,          # prompts per vLLM call (deadline checked between calls)
     "vllm_gpu_mem": 0.85,
 }
 ANSWER_RE = re.compile(r"ANSWER[*_`]*\s*[:：]\s*(.+)", re.IGNORECASE)
@@ -191,7 +191,8 @@ class HFBackend:
     def chunk(self, samples):
         return max(1, self.bs // samples)
 
-    def generate_pair(self, questions, samples, temperature):
+    def generate_pair(self, questions, samples, temperature, seed=0):
+        transformers.set_seed(seed)
         ta, la = self.generate(questions, samples, temperature, True) if self.has_adapter else ([], [])
         tb, lb = self.generate(questions, samples, temperature, False)
         return ta, la, tb, lb
@@ -234,14 +235,15 @@ class VLLMBackend:
     def chunk(self, samples):
         return max(1, self.cfg["vllm_chunk"] // samples)
 
-    def generate_pair(self, questions, samples, temperature):
-        """Adapter and base requests in ONE vLLM call (one batch keeps the GPU full)."""
+    def generate_pair(self, questions, samples, temperature, seed=0):
+        """Adapter and base requests in ONE vLLM call (one batch keeps the GPU full).
+        `seed` changes per round, so sampled rounds draw NEW samples (vLLM gives sample k of a request seed + k)."""
         from vllm import SamplingParams
         prompts = [self.tok.apply_chat_template([{"role": "system", "content": self.cfg["system"]},
                                                  {"role": "user", "content": q}], tokenize=False,
                                                 add_generation_prompt=True, enable_thinking=False) for q in questions]
         kw = dict(temperature=temperature, top_p=0.95, top_k=20) if temperature > 0 else dict(temperature=0.0)
-        sp = SamplingParams(n=samples, max_tokens=self.cfg["max_new_tokens"], seed=self.cfg["seed"], **kw)
+        sp = SamplingParams(n=samples, max_tokens=self.cfg["max_new_tokens"], seed=seed, **kw)
         if self.has_adapter:
             outs = self.llm.generate(prompts + prompts, sp, lora_request=[self.lora] * len(prompts) + [None] * len(prompts),
                                      use_tqdm=False)
@@ -309,12 +311,20 @@ class Run:
         pool = range(len(self.rows)) if only is None else only
         order = sorted(pool, key=lambda i: len(self.rows[i]["question"]))
         step = self.backend.chunk(2 * samples)
+        # sampled rounds 2, 3, 4 use sample seeds 0-1, 2-3, 4-5 (+ cfg seed): never a repeat of an earlier round
+        seed = self.cfg["seed"] + max(0, rnd - 2) * self.cfg["samples_per_round"]
+        per_puzzle = None   # measured seconds per puzzle in this round (longest puzzles come last, so keep the max)
         for b in range(0, len(order), step):
-            if time.time() - T0 > hard_deadline:
-                print(f"[round {rnd}] hard deadline: {len(order) - b} puzzles not done in this round", flush=True)
-                return False
             idx = order[b:b + step]
-            ta, la, tb, lb = self.backend.generate_pair([self.rows[i]["question"] for i in idx], samples, temperature)
+            now = time.time() - T0
+            need = 1.3 * per_puzzle * len(idx) if per_puzzle else 0.0
+            if now + need > hard_deadline:
+                print(f"[round {rnd}] deadline: {len(order) - b} puzzles not done in this round "
+                      f"(t={now:.0f}s, next chunk needs ~{need:.0f}s)", flush=True)
+                return False
+            t_c = time.time()
+            ta, la, tb, lb = self.backend.generate_pair([self.rows[i]["question"] for i in idx], samples, temperature, seed)
+            per_puzzle = max(per_puzzle or 0.0, (time.time() - t_c) / len(idx))
             for j, i in enumerate(idx):
                 rid = self.rows[i]["id"]
                 for s_ in range(samples):
@@ -322,6 +332,8 @@ class Run:
                         self.log_gen(rid, "adapter", rnd, ta[j * samples + s_], la[j * samples + s_])
                     self.log_gen(rid, "base", rnd, tb[j * samples + s_], lb[j * samples + s_])
             print(f"[round {rnd}] {min(b + step, len(order))}/{len(order)}  t={time.time() - T0:.0f}s", flush=True)
+            if rnd == 1:
+                self.write()   # round 1: files exist (and grow) from the first chunk on
         return True
 
     def choose(self, rid):
@@ -341,12 +353,14 @@ class Run:
         os.makedirs(self.out_dir, exist_ok=True)
         for r in self.rows:
             self.final[r["id"]] = self.choose(r["id"])
-        with open(os.path.join(self.out_dir, "predictions.csv"), "w", newline="") as f:
+        def target(name):
+            return os.path.join(self.out_dir, name)
+        with open(target("predictions.csv.tmp"), "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["id", "answer"])
             for r in self.rows:
                 w.writerow([r["id"], self.final.get(r["id"], "")])
-        with open(os.path.join(self.out_dir, "generations.jsonl"), "w") as f:
+        with open(target("generations.jsonl.tmp"), "w") as f:
             for g in self.gens:
                 f.write(json.dumps(g, ensure_ascii=False) + "\n")
         ntok = sum(g["n_tokens"] for g in self.gens)
@@ -358,8 +372,10 @@ class Run:
                 "vllm": __import__("vllm").__version__ if self.backend.name == "vllm" else None, "torch": torch.__version__,
                 "transformers": transformers.__version__, "python": platform.python_version(),
                 "wall_seconds": round(time.time() - T0, 1)}
-        with open(os.path.join(self.out_dir, "run_info.json"), "w") as f:
+        with open(target("run_info.json.tmp"), "w") as f:
             json.dump(info, f, indent=1)
+        for name in ("predictions.csv", "generations.jsonl", "run_info.json"):   # atomic: a reader never sees half a file
+            os.replace(target(name + ".tmp"), target(name))
 
 
 def main():

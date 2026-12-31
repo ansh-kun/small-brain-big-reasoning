@@ -1,0 +1,30 @@
+split,family,n,base_greedy,A2_greedy,pool8+8
+harder,arith,10,10,9,10
+harder,blood,10,0,2,2
+harder,calendar,10,1,2,2
+harder,coding,10,2,1,2
+harder,direction,10,1,5,5
+harder,scheduling,10,2,1,7
+harder,seating,10,5,2,6
+harder,series,10,3,5,4
+seen,arith,20,15,18,19
+seen,blood,20,4,17,9
+seen,calendar,20,9,11,11
+seen,coding,20,5,9,11
+seen,direction,20,6,16,13
+seen,scheduling,20,6,8,11
+seen,seating,20,10,7,11
+seen,series,20,14,17,18
+unseen,BBH:boolean_expressions,40,37,32,35
+unseen,BBH:date_understanding,40,21,15,29
+unseen,BBH:logical_deduction_five_objects,40,22,8,26
+unseen,BBH:multistep_arithmetic_two,40,31,22,35
+unseen,BBH:navigate,40,19,23,19
+unseen,BBH:object_counting,40,23,18,22
+unseen,BBH:penguins_in_a_table,40,27,17,29
+unseen,BBH:reasoning_about_colored_objects,40,21,16,30
+unseen,BBH:temporal_sequences,40,15,7,13
+unseen,BBH:tracking_shuffled_objects_five_objects,40,7,11,17
+unseen,BBH:web_of_lies,40,34,20,38
+pool errors 246 {'no sample correct, answers scattered': 60, 'correct answer present but outvoted': 185, 'all 16 agree on the same wrong answer': 1}
+hit 1024 cap: base 0.037 adapter 0.004; no ANSWER line: base 0.040 adapter 0.004
