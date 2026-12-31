@@ -71,3 +71,17 @@ def seqw(i, wa, margin=2.0):
     return maj(vs), n
 for wa in (1.0, 1.25):
     run(f"solve.py exact policy (3 sampled rounds) weight {wa}", lambda i, wa=wa: seqw(i, wa))
+# score of the solve.py policy when only the first k sampled rounds finish (time limit), weight 1.25
+def seqk(i, k, wa=1.25, margin=2.0):
+    a, b = A[i][0], B[i][0]; vs = [(a, wa), (b, 1)]; n = 2
+    if a and b and key(a) == key(b): return a, n
+    for r in range(k):
+        vs += [(x, wa) for x in AV[i][2*r:2*r+2]] + [(x, 1) for x in BV[i][2*r:2*r+2]]; n += 4
+        c = Counter()
+        for x, w in vs:
+            if x: c[key(x)] += w
+        top = c.most_common(2)
+        if top and (top[0][1] - (top[1][1] if len(top) > 1 else 0)) >= margin: break
+    return maj(vs), n
+for k in range(0, 5):
+    run(f"solve.py policy, {k} sampled rounds finished", lambda i, k=k: seqk(i, k))

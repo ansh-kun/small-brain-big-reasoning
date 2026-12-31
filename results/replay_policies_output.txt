@@ -20,3 +20,8 @@ full pool 8+8 weight 1.5                                obj=0.5916 gens/puzzle=1
 full pool 8+8 + greedy pair weight 1.5                  obj=0.5966 gens/puzzle=18.00 {'seen': 0.681, 'harder': 0.475, 'unseen': 0.641}
 solve.py exact policy (3 sampled rounds) weight 1.0     obj=0.5886 gens/puzzle=7.47 {'seen': 0.656, 'harder': 0.463, 'unseen': 0.65}
 solve.py exact policy (3 sampled rounds) weight 1.25    obj=0.5916 gens/puzzle=8.09 {'seen': 0.65, 'harder': 0.475, 'unseen': 0.65}
+solve.py policy, 0 sampled rounds finished              obj=0.4580 gens/puzzle=2.00 {'seen': 0.644, 'harder': 0.35, 'unseen': 0.434}
+solve.py policy, 1 sampled rounds finished              obj=0.5424 gens/puzzle=4.64 {'seen': 0.619, 'harder': 0.438, 'unseen': 0.577}
+solve.py policy, 2 sampled rounds finished              obj=0.5542 gens/puzzle=6.71 {'seen': 0.65, 'harder': 0.413, 'unseen': 0.614}
+solve.py policy, 3 sampled rounds finished              obj=0.5916 gens/puzzle=8.09 {'seen': 0.65, 'harder': 0.475, 'unseen': 0.65}
+solve.py policy, 4 sampled rounds finished              obj=0.5971 gens/puzzle=9.05 {'seen': 0.656, 'harder': 0.487, 'unseen': 0.648}

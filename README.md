@@ -36,10 +36,11 @@ python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weight
 All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json` next to it can override them.
 
 ## Weights
-- Base: Qwen3-1.7B, Apache-2.0. Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1` (same weights as Hugging Face `Qwen/Qwen3-1.7B`).
-- Adapter: Kaggle dataset `luka004/sbbr-final-adapter`, version 1 (private until organisers say otherwise).
+- **One fixed, versioned link holding both folders:** the output of Kaggle notebook `luka004/sbbr-weights`, version 1 (`/kaggle/working/weights/`). It contains `weights/base/` (official Qwen3-1.7B, Apache-2.0, copied unchanged from Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1`; same weights as Hugging Face `Qwen/Qwen3-1.7B`) and `weights/adapter/` (our LoRA, from private dataset `luka004/sbbr-final-adapter` v1). The notebook prints the SHA-256 of all three weight files; they match `logs/weight_hashes.txt`.
+- Private until organisers say otherwise.
 - Parameter count: **1,738,007,552** = 1,720,574,976 base (tied embeddings counted once) + 17,432,576 LoRA.
 - SHA-256 of the three weight files: `logs/weight_hashes.txt` (exactly what `run_info.json` reports). Notes: `logs/weight_notes.md`.
+- Packaging script: `kaggle_jobs/package_weights.py`.
 
 ## Training (reproducible on free Kaggle T4 × 2)
 Final adapter = **Run A2**: LoRA r 16, alpha 32, all linear layers. Trained on 8,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runA2/selected_ids.txt`) with the kit's gold solutions. 1 epoch, lr 5 × 10⁻⁵ cosine, micro-batch 4 × grad-accum 2 × 2 GPUs (effective batch 16), max length 1536, fp16, 500 steps. Took 35.5 min on 2 × T4 (1.28 GPU-hours).
@@ -59,7 +60,7 @@ The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, w
 | B2 | B + gold fallback (3,622) | same pattern |
 | C | 2,400 gold + 1,606 self-distilled answers on other problem types | worse than A2 |
 | LoRA scaled ×0.5 / ×0.75 | A2 | worse than both ends |
-| Voting policies | cached generations, `tools/sim_policy.py` | pooling specialist + generalist is the big win |
+| Voting policies | cached generations, `tools/replay_policies.py`, `tools/sim_policy.py` | pooling specialist + generalist is the big win; score by rounds finished: 0.458 / 0.542 / 0.554 / 0.592 for 0 / 1 / 2 / 3 sampled rounds |
 
 ## Proxy evaluation
 `tools/build_proxy.py` builds `data_eval/tune.jsonl` (680) and `data_eval/confirm.jsonl` (980, held out):
@@ -80,7 +81,7 @@ The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, w
 | `src/train_sft.py` | LoRA trainer (kit trainer + seed, DDP, adapter-only checkpoints, exact-rows mode) |
 | `src/vllm_gen.py` | batch generation + scoring with vLLM |
 | `src/eval_modes.py` | transformers-based scorer (thinking on/off, budgets) |
-| `tools/` | data builders (`build_proxy`, `build_rft`, `build_extra_pool`), `sim_policy` (voting simulator), `scale_adapter`, `collect_results` |
+| `tools/` | data builders (`build_proxy`, `build_rft`, `build_extra_pool`), `sim_policy` + `replay_policies` (voting replays on cached generations), `error_analysis`, `scale_adapter`, `collect_results` |
 | `kaggle_jobs/` | the exact Kaggle job scripts (`header.py` + one body per experiment) |
 | `data_eval/`, `data_extra/`, `data_rft/` | proxy sets, extra question pools, self-distillation training sets |
 | `logs/` | final training logs, hashes, 2,000-puzzle rehearsal `run_info.json` |

@@ -5,13 +5,15 @@
 weights/base/     Qwen3-1.7B (unchanged base model)
 weights/adapter/  our LoRA adapter (kept UNMERGED: the same weights serve both modes below)
 
-Policy (configured in solve_config.json next to this file):
-  pass "spec"  : adapter on, non-thinking, greedy           -> answers for every puzzle (written to disk at once)
-  pass "votes" : adapter on, non-thinking, k samples (T>0)  -> majority with the greedy answer
-  pass "base"  : adapter off, non-thinking, greedy           -> only for puzzles whose spec votes disagree
+Policy: specialist (adapter ON) + generalist (adapter OFF) voting. Settings in DEFAULT_CFG (override: solve_config.json).
+  round 1    : one greedy answer from each mode for every puzzle (files written after every batch)
+  rounds 2-4 : only puzzles not yet settled (leader ahead by vote weight >= 2) get 2 sampled answers per mode,
+               with new sampling seeds each round
+  answer     : weighted majority over all answers (adapter 1.25, base 1.0)
+  time guard : each batch's time is estimated before it starts; rounds 2-4 stop by 95 min, round 1 by 110 min
 Every answer is the text after the last 'ANSWER:' in a model generation. The code never reads the puzzle
 text except to place it in the chat prompt; answers are chosen only by comparing model outputs (voting).
-Outputs are rewritten after every pass, so a timeout never leaves invalid files.
+Output files are replaced atomically (temporary file + rename) after every round-1 batch and every round.
 """
 import argparse, csv, glob, hashlib, json, os, platform, re, time
 from collections import Counter
@@ -245,8 +247,13 @@ class VLLMBackend:
         kw = dict(temperature=temperature, top_p=0.95, top_k=20) if temperature > 0 else dict(temperature=0.0)
         sp = SamplingParams(n=samples, max_tokens=self.cfg["max_new_tokens"], seed=seed, **kw)
         if self.has_adapter:
-            outs = self.llm.generate(prompts + prompts, sp, lora_request=[self.lora] * len(prompts) + [None] * len(prompts),
-                                     use_tqdm=False)
+            try:   # one mixed batch (adapter + base requests) keeps the GPU full
+                outs = self.llm.generate(prompts + prompts, sp,
+                                         lora_request=[self.lora] * len(prompts) + [None] * len(prompts), use_tqdm=False)
+            except (TypeError, ValueError) as e:   # a vLLM version without per-request LoRA lists: two calls
+                print(f"mixed LoRA batch unsupported ({type(e).__name__}); using separate calls", flush=True)
+                outs = (self.llm.generate(prompts, sp, lora_request=self.lora, use_tqdm=False)
+                        + self.llm.generate(prompts, sp, use_tqdm=False))
         else:
             outs = [None] * len(prompts) + self.llm.generate(prompts, sp, use_tqdm=False)
         def flat(os_):
@@ -323,7 +330,11 @@ class Run:
                       f"(t={now:.0f}s, next chunk needs ~{need:.0f}s)", flush=True)
                 return False
             t_c = time.time()
-            ta, la, tb, lb = self.backend.generate_pair([self.rows[i]["question"] for i in idx], samples, temperature, seed)
+            try:
+                ta, la, tb, lb = self.backend.generate_pair([self.rows[i]["question"] for i in idx], samples, temperature, seed)
+            except Exception as e:   # never lose earlier answers to a late failure: stop here, files get written
+                print(f"[round {rnd}] generation failed ({type(e).__name__}: {str(e)[:200]}); stopping with answers so far", flush=True)
+                return False
             per_puzzle = max(per_puzzle or 0.0, (time.time() - t_c) / len(idx))
             for j, i in enumerate(idx):
                 rid = self.rows[i]["id"]
