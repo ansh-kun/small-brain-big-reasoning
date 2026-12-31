@@ -36,7 +36,7 @@ python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weight
 2. A puzzle is **settled** when its leading answer is ahead by vote weight ≥ 2. After round 1 this means both models agree, which is about 1 puzzle in 3.
 3. **Rounds 2–4:** only unsettled puzzles get 2 more sampled answers from each model (T = 0.7, top-p 0.95, top-k 20). Each round uses new sampling seeds (0–1, 2–3, 4–5), so no round repeats an earlier one.
 4. **Answer:** weighted majority over all answers (adapter answers weigh 1.25, so ties go to the specialist).
-5. **Time guard:** before each batch, solve.py estimates the batch's time from the slowest batch so far, plus 30%. Rounds 2–4 stop by 100 min and round 1 by 110 min. Round-1 timing check on a Kaggle T4 (2,000 puzzles = the 1,000 dev questions twice): valid output, round 1 takes 39 min. Extra rounds on the RTX 4000 Ada are expected but not verified.
+5. **Time guard:** before each batch, solve.py estimates the batch's time from the slowest batch so far, plus 30%. Rounds 2–4 stop by 100 min and round 1 by 110 min. Round-1 timing check (run with A2; F3 writes answers of similar length) on a Kaggle T4 (2,000 puzzles = the 1,000 dev questions twice): valid output, round 1 takes 39 min. Extra rounds on the RTX 4000 Ada are expected but not verified.
 
 All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json` next to it can override them.
 
@@ -45,16 +45,16 @@ All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json
 - Private until organisers say otherwise.
 - Parameter count: **1,755,440,128** = 1,720,574,976 base (tied embeddings counted once) + 34,865,152 LoRA (rank 32).
 - SHA-256 of the three weight files: `logs/weight_hashes.txt` (exactly what `run_info.json` reports). Notes: `logs/weight_notes.md`.
-- Packaging script: `kaggle_jobs/package_weights.py`.
+- Packaging script for the submitted weights: `kaggle_jobs/package_weights_f3.py` (base + the F3 adapter from Kaggle notebook `lukaoo4/sbbr-f3`). `kaggle_jobs/package_weights.py` is the earlier A2 version.
 
 ## Training (reproducible on free Kaggle T4 × 2)
 Final adapter = **Run F3**: LoRA r 32, alpha 64, all linear layers. Trained on 6,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runF3/selected_ids.txt`), 1 epoch, lr 1e-4 cosine, effective batch 16 on 2 × T4, max length 1536, fp16, 375 steps, 25.8 min (0.86 GPU-hours). Exact Kaggle job: `kaggle_jobs/header.py` + `JOB = {"tag": "f3", "train_file": "train.jsonl", "args": ["--rank", "32", "--seed", "0", "--n", "6000", "--lr", "1e-4"]}` + `kaggle_jobs/body_train2.py`. Equivalent command:
 
 ```
-python src/train_sft.py --model <Qwen3-1.7B> --train kit/train.jsonl --out runs/f3 --rank 32 --micro-bs 4 --grad-accum 2 --seed 0 --max-len 1536 --n 6000 --lr 1e-4
+torchrun --nproc_per_node 2 src/train_sft.py --model <Qwen3-1.7B> --train <kit>/data/train.jsonl --out runs/f3 --rank 32 --micro-bs 4 --grad-accum 2 --seed 0 --max-len 1536 --n 6000 --lr 1e-4
 ```
 
-Earlier final adapter (kept as an ablation): Final adapter = **Run A2**: LoRA r 16, alpha 32, all linear layers. Trained on 8,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runA2/selected_ids.txt`) with the kit's gold solutions. 1 epoch, lr 5 × 10⁻⁵ cosine, micro-batch 4 × grad-accum 2 × 2 GPUs (effective batch 16), max length 1536, fp16, 500 steps. Took 35.5 min on 2 × T4 (1.28 GPU-hours).
+**Earlier adapter A2** (not submitted; kept as an ablation): LoRA r 16, alpha 32, all linear layers. Trained on 8,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runA2/selected_ids.txt`) with the kit's gold solutions. 1 epoch, lr 5 × 10⁻⁵ cosine, micro-batch 4 × grad-accum 2 × 2 GPUs (effective batch 16), max length 1536, fp16, 500 steps. Took 35.5 min on 2 × T4 (1.28 GPU-hours).
 
 ```
 torchrun --nproc_per_node 2 src/train_sft.py --model <Qwen3-1.7B> --train <kit>/data/train.jsonl \
