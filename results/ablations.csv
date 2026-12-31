@@ -39,3 +39,4 @@ A2 LoRA scaled x0.5,adapter,greedy,0.3497,0.3688,0.1875,0.5364,130.1,evala2/ev/s
 "E: A2 recipe, seed 1 (noise check)",checkpoint-300,greedy,0.3934,0.5188,0.2875,0.4045,138.9,rune/eval_runE/checkpoint-300/summary.json,
 "E: A2 recipe, seed 1 (noise check)",checkpoint-400,greedy,0.4185,0.5687,0.3875,0.3523,139.7,rune/eval_runE/checkpoint-400/summary.json,
 "E: A2 recipe, seed 1 (noise check)",checkpoint-500,greedy,0.4165,0.5687,0.375,0.3568,142.9,rune/eval_runE/checkpoint-500/summary.json,
+"F3: rank 32, 6k gold, lr 1e-4",final,greedy,0.5145,0.65,0.45,0.4773,136.0,kaggle/out/f3/ev/greedy/summary.json,pool 8+8 = 0.636; solve.py policy 3 rounds = 0.616 (A2: 0.596 / 0.592)

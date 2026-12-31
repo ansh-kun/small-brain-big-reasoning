@@ -17,7 +17,8 @@ NESTED_RE = re.compile(r"[*_`#\s]*(?:final\s+)?ANSWER[*_`]*\s*[:：]\s*(.+)", re
 
 def extract_answer(text):
     m = ANSWER_RE.findall(text or "")
-    ans = m[-1].strip().splitlines()[0].strip() if m else ""
+    lines = m[-1].strip().splitlines() if m else []
+    ans = lines[0].strip() if lines else ""   # "ANSWER:" followed only by whitespace -> empty answer, never a crash
     n = NESTED_RE.match(ans)
     while n:
         ans = n.group(1).strip()
