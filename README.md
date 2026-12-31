@@ -7,14 +7,17 @@ The central idea is simple. Fine-tuning makes the model a **specialist**: better
 | Setup (proxy set: 160 seen / 80 harder / 440 unseen-type puzzles) | Objective | Seen | Harder | Unseen |
 |---|---|---|---|---|
 | Base Qwen3-1.7B, greedy | 0.437 | 0.431 | 0.300 | 0.584 |
-| Our LoRA (A2) alone, greedy | 0.454 | 0.638 | 0.338 | 0.441 |
+| Our LoRA (F3) alone, greedy | 0.515 | 0.650 | 0.450 | 0.477 |
 | Base, vote of 8 | 0.496 | 0.500 | 0.338 | 0.657 |
-| **A2 + base pooled vote, 8 + 8 answers** | **0.603** | 0.650 | 0.475 | 0.682 |
-| solve.py policy: greedy pair, then up to 3 rounds of 2 + 2 for unsettled puzzles only (simulated, 8.1 answers/puzzle) | 0.592 | 0.650 | 0.475 | 0.650 |
+| **F3 + base pooled vote, 8 + 8 answers** | **0.636** | 0.700 | 0.512 | 0.695 |
+| solve.py policy: greedy pair, then up to 3 rounds of 2 + 2 for unsettled puzzles only (simulated, 7.8 answers/puzzle) | 0.616 | 0.700 | 0.487 | 0.666 |
+| same policy with the earlier adapter A2 | 0.592 | 0.650 | 0.475 | 0.650 |
 
-**Expected score of the shipped policy on our proxy: about 0.54–0.59**, depending on how many rounds the GPU finishes in time. At T4 speed it is about 0.55 (round 1 + one sampled round); all rounds need about 1.6× T4 speed. See the rounds table in the report.
+**Measured:** the shipped solve.py with F3, run end-to-end on the tune proxy (two Kaggle T4s, all 4 rounds), scored **0.623** with the official scorer.
 
-The objective is the competition's weighted geometric mean over splits, computed with the official `evaluate.py`. Single-model rows come from `src/vllm_gen.py` runs. Pooled rows re-vote the cached generations in `results/cached_generations/` on CPU (`tools/replay_policies.py`, `tools/sim_policy.py`). The 0.603 pool counts adapter and base answers equally (ties go to the adapter). solve.py weighs adapter answers 1.25, which scores 0.596 in the full pool. All numbers are in `results/`; each row points to its source.
+**Expected score of the shipped policy on our proxy: about 0.60–0.62**, depending on how many rounds the GPU finishes in time. At T4 speed it is about 0.60 (round 1 + one sampled round). See the rounds table in the report.
+
+The objective is the competition's weighted geometric mean over splits, computed with the official `evaluate.py`. Single-model rows come from `src/vllm_gen.py` runs. Pooled rows re-vote the cached generations in `results/cached_generations/` on CPU (`tools/replay_policies.py`, `tools/sim_policy.py`). The equal-weight pools count adapter and base answers equally (ties go to the adapter). solve.py weighs adapter answers 1.25, which scores 0.596 in the full pool. All numbers are in `results/`; each row points to its source.
 
 ## Run it (organiser command)
 
@@ -38,14 +41,20 @@ python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weight
 All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json` next to it can override them.
 
 ## Weights
-- **One fixed, versioned link holding both folders:** the output of Kaggle notebook `luka004/sbbr-weights`, version 1 (`/kaggle/working/weights/`). It contains `weights/base/` (official Qwen3-1.7B, Apache-2.0, copied unchanged from Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1`; same weights as Hugging Face `Qwen/Qwen3-1.7B`) and `weights/adapter/` (our LoRA, from private dataset `luka004/sbbr-final-adapter` v1). The notebook prints the SHA-256 of all three weight files; they match `logs/weight_hashes.txt`.
+- **One fixed, versioned link holding both folders:** the output of Kaggle notebook `lukaoo4/sbbr-weights`, version 1 (`/kaggle/working/weights/`). It contains `weights/base/` (official Qwen3-1.7B, Apache-2.0, copied unchanged from Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1`; same weights as Hugging Face `Qwen/Qwen3-1.7B`) and `weights/adapter/` (our LoRA, from private dataset `luka004/sbbr-final-adapter` v1). The notebook prints the SHA-256 of all three weight files; they match `logs/weight_hashes.txt`.
 - Private until organisers say otherwise.
-- Parameter count: **1,738,007,552** = 1,720,574,976 base (tied embeddings counted once) + 17,432,576 LoRA.
+- Parameter count: **1,755,440,128** = 1,720,574,976 base (tied embeddings counted once) + 34,865,152 LoRA (rank 32).
 - SHA-256 of the three weight files: `logs/weight_hashes.txt` (exactly what `run_info.json` reports). Notes: `logs/weight_notes.md`.
 - Packaging script: `kaggle_jobs/package_weights.py`.
 
 ## Training (reproducible on free Kaggle T4 × 2)
-Final adapter = **Run A2**: LoRA r 16, alpha 32, all linear layers. Trained on 8,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runA2/selected_ids.txt`) with the kit's gold solutions. 1 epoch, lr 5 × 10⁻⁵ cosine, micro-batch 4 × grad-accum 2 × 2 GPUs (effective batch 16), max length 1536, fp16, 500 steps. Took 35.5 min on 2 × T4 (1.28 GPU-hours).
+Final adapter = **Run F3**: LoRA r 32, alpha 64, all linear layers. Trained on 6,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runF3/selected_ids.txt`), 1 epoch, lr 1e-4 cosine, effective batch 16 on 2 × T4, max length 1536, fp16, 375 steps, 25.8 min (0.86 GPU-hours). Exact Kaggle job: `kaggle_jobs/header.py` + `JOB = {"tag": "f3", "train_file": "train.jsonl", "args": ["--rank", "32", "--seed", "0", "--n", "6000", "--lr", "1e-4"]}` + `kaggle_jobs/body_train2.py`. Equivalent command:
+
+```
+python src/train_sft.py --model <Qwen3-1.7B> --train kit/train.jsonl --out runs/f3 --rank 32 --micro-bs 4 --grad-accum 2 --seed 0 --max-len 1536 --n 6000 --lr 1e-4
+```
+
+Earlier final adapter (kept as an ablation): Final adapter = **Run A2**: LoRA r 16, alpha 32, all linear layers. Trained on 8,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runA2/selected_ids.txt`) with the kit's gold solutions. 1 epoch, lr 5 × 10⁻⁵ cosine, micro-batch 4 × grad-accum 2 × 2 GPUs (effective batch 16), max length 1536, fp16, 500 steps. Took 35.5 min on 2 × T4 (1.28 GPU-hours).
 
 ```
 torchrun --nproc_per_node 2 src/train_sft.py --model <Qwen3-1.7B> --train <kit>/data/train.jsonl \
@@ -57,12 +66,15 @@ The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, w
 | Run | Data | Result |
 |---|---|---|
 | A | 4,000 gold, lr 1 × 10⁻⁴, 1 GPU | seen ↑, unseen ↓ (0.584 → 0.423) |
-| A2 (final) | 8,000 gold, lr 5 × 10⁻⁵ | best specialist: seen 0.638 |
+| A2 (earlier final) | 8,000 gold, lr 5 × 10⁻⁵ | seen 0.638; solve.py policy 0.592 |
+| F2 | 8,000 gold, lr 1 × 10⁻⁴ | greedy 0.484; policy 0.616 |
+| **F3 (final)** | 6,000 gold, rank 32, lr 1 × 10⁻⁴ | greedy 0.515; policy 0.616 (replayed), **0.623 measured** |
+| E | A2 recipe, seed 1 | 0.413: seed spread ≈ 0.04 |
 | B | 2,673 of the model's own shortest correct answers (self-distillation) | keeps unseen (0.618), seen barely moves |
 | B2 | B + gold fallback (3,622) | same pattern |
 | C | 2,400 gold + 1,606 self-distilled answers on other problem types | worse than A2 |
 | LoRA scaled ×0.5 / ×0.75 | A2 | worse than both ends |
-| Voting policies | cached generations, `tools/replay_policies.py`, `tools/sim_policy.py` | pooling specialist + generalist is the big win; score by rounds finished: 0.458 / 0.542 / 0.554 / 0.592 for 0 / 1 / 2 / 3 sampled rounds |
+| Voting policies | cached generations, `tools/replay_policies.py`, `tools/sim_policy.py` | pooling specialist + generalist is the big win; score by rounds finished (F3): 0.517 / 0.599 / 0.619 / 0.616 for 0 / 1 / 2 / 3 sampled rounds |
 
 ## Proxy evaluation
 `tools/build_proxy.py` builds `data_eval/tune.jsonl` (680) and `data_eval/confirm.jsonl` (980, held out):
