@@ -41,7 +41,7 @@ python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weight
 All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json` next to it can override them.
 
 ## Weights
-- **One fixed, versioned link holding both folders:** the output of Kaggle notebook `lukaoo4/sbbr-weights`, version 1 (`/kaggle/working/weights/`). It contains `weights/base/` (official Qwen3-1.7B, Apache-2.0, copied unchanged from Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1`; same weights as Hugging Face `Qwen/Qwen3-1.7B`) and `weights/adapter/` (our LoRA, from private dataset `luka004/sbbr-final-adapter` v1). The notebook prints the SHA-256 of all three weight files; they match `logs/weight_hashes.txt`.
+- **One fixed, versioned link holding both folders:** the output of Kaggle notebook `lukaoo4/sbbr-weights`, version 1 (https://www.kaggle.com/code/lukaoo4/sbbr-weights?scriptVersionId=391084127) (`/kaggle/working/weights/`). It contains `weights/base/` (official Qwen3-1.7B, Apache-2.0, copied unchanged from Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1`; same weights as Hugging Face `Qwen/Qwen3-1.7B`) and `weights/adapter/` (our LoRA, from private dataset `luka004/sbbr-final-adapter` v1). The notebook prints the SHA-256 of all three weight files; they match `logs/weight_hashes.txt`.
 - Private until organisers say otherwise.
 - Parameter count: **1,755,440,128** = 1,720,574,976 base (tied embeddings counted once) + 34,865,152 LoRA (rank 32).
 - SHA-256 of the three weight files: `logs/weight_hashes.txt` (exactly what `run_info.json` reports). Notes: `logs/weight_notes.md`.
