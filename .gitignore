@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+out/
+runs/
+weights/
+.env.local
+.DS_Store
