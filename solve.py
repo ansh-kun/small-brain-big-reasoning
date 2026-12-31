@@ -250,7 +250,7 @@ class VLLMBackend:
             try:   # one mixed batch (adapter + base requests) keeps the GPU full
                 outs = self.llm.generate(prompts + prompts, sp,
                                          lora_request=[self.lora] * len(prompts) + [None] * len(prompts), use_tqdm=False)
-            except (TypeError, ValueError) as e:   # a vLLM version without per-request LoRA lists: two calls
+            except Exception as e:   # a vLLM version without per-request LoRA lists: two calls
                 print(f"mixed LoRA batch unsupported ({type(e).__name__}); using separate calls", flush=True)
                 outs = (self.llm.generate(prompts, sp, lora_request=self.lora, use_tqdm=False)
                         + self.llm.generate(prompts, sp, use_tqdm=False))
@@ -316,7 +316,7 @@ class Run:
         """One round = `samples` adapter answers + `samples` base answers per puzzle (all, or the `only` indices).
         Returns False if cut by the deadline."""
         pool = range(len(self.rows)) if only is None else only
-        order = sorted(pool, key=lambda i: len(self.rows[i]["question"]))
+        order = list(pool)   # input order: no code looks at the puzzle text (rules)
         step = self.backend.chunk(2 * samples)
         # sampled rounds 2, 3, 4 use sample seeds 0-1, 2-3, 4-5 (+ cfg seed): never a repeat of an earlier round
         seed = self.cfg["seed"] + max(0, rnd - 2) * self.cfg["samples_per_round"]
@@ -420,7 +420,7 @@ def main():
             print(f"round {rnd}: {len(only)}/{len(rows)} puzzles not settled yet", flush=True)
             if not only:
                 break
-            # a round that cannot finish is still useful: it stops at the optional deadline (shortest puzzles first)
+            # a round that cannot finish is still useful: it stops at the optional deadline
             if now + 300 > cfg["optional_pass_deadline_s"]:
                 print(f"stop before round {rnd}: {now:.0f}s used, under 5 min left before the optional deadline", flush=True)
                 break

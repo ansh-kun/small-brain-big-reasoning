@@ -12,6 +12,8 @@ The central idea is simple. Fine-tuning makes the model a **specialist**: better
 | **A2 + base pooled vote, 8 + 8 answers** | **0.603** | 0.650 | 0.475 | 0.682 |
 | solve.py policy: greedy pair, then up to 3 rounds of 2 + 2 for unsettled puzzles only (simulated, 8.1 answers/puzzle) | 0.592 | 0.650 | 0.475 | 0.650 |
 
+**Expected score of the shipped policy on our proxy: about 0.54–0.59**, depending on how many rounds the GPU finishes in time. At T4 speed it is about 0.55 (round 1 + one sampled round); all rounds need about 1.6× T4 speed. See the rounds table in the report.
+
 The objective is the competition's weighted geometric mean over splits, computed with the official `evaluate.py`. Single-model rows come from `src/vllm_gen.py` runs. Pooled rows re-vote the cached generations in `results/cached_generations/` on CPU (`tools/replay_policies.py`, `tools/sim_policy.py`). The 0.603 pool counts adapter and base answers equally (ties go to the adapter). solve.py weighs adapter answers 1.25, which scores 0.596 in the full pool. All numbers are in `results/`; each row points to its source.
 
 ## Run it (organiser command)
@@ -73,6 +75,7 @@ The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, w
 - BIG-Bench Hard (MIT): 11 tasks for the unseen proxy; `formal_fallacies`, `dyck_languages`, `word_sorting`, `geometric_shapes` as extra question pools (Run C only).
 - GSM8K train (MIT): question pool for self-distillation (Run C only).
 - No other model generated any training text. The final adapter is trained on kit data only.
+- AI coding assistants were used for code and report drafting.
 
 ## Files
 | Path | What |
