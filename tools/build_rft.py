@@ -18,6 +18,8 @@ ap.add_argument("--out", required=True)
 ap.add_argument("--max-per-puzzle", type=int, default=1)
 ap.add_argument("--max-tokens", type=int, default=700)
 ap.add_argument("--gold-fallback", action="store_true")
+ap.add_argument("--min-correct-binary", type=int, default=3,
+                help="for yes/no-style answers a lucky guess is likely: require this many correct samples")
 a = ap.parse_args()
 sys.path.insert(0, os.path.dirname(os.path.abspath(a.evaluate)))
 import evaluate as ev  # noqa: E402
@@ -39,6 +41,8 @@ for rid, gs in by.items():
     stats[fam][0] += 1
     ok = [g for g in gs if g["answer"] and g["n_tokens"] < a.max_tokens and "ANSWER" in g["text"]
           and ev.normalize_answer(g["answer"], r["answer_type"]) == ev.normalize_answer(r["answer"], r["answer_type"])]
+    if str(r["answer"]).strip().lower() in {"yes", "no", "true", "false", "valid", "invalid"} and len(ok) < a.min_correct_binary:
+        ok = []
     ok.sort(key=lambda g: g["n_tokens"])
     seen = set()
     kept = 0

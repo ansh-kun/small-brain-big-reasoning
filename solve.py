@@ -28,9 +28,11 @@ DEFAULT_CFG = {
     "max_new_tokens": 1024,
     "batch": 48,
     "lora_scale": 1.0,
-    "vote_samples": 2,
-    "vote_temperature": 0.7,
-    "use_base_on_disagreement": True,
+    "samples_per_round": 2,       # per mode (adapter and base) per round
+    "max_rounds": 4,              # up to 8 adapter + 8 base answers per puzzle
+    "first_round_greedy": True,   # round 1 = greedy adapter + greedy base, later rounds sample
+    "temperature": 0.7,
+    "adapter_weight": 1.25,       # vote weight of an adapter answer (base answer = 1.0); >1 breaks ties toward adapter
     "optional_pass_deadline_s": 95 * 60,   # no optional batch starts after this
     "hard_deadline_s": 112 * 60,           # nothing starts after this
     "seed": 0,
@@ -140,12 +142,17 @@ def count_params_from_files(wdir):
     Tensors that share storage are stored once on disk, so tied embeddings count once."""
     import struct
     n = 0
+    tied = False
+    try:
+        tied = bool(json.load(open(os.path.join(wdir, "base", "config.json"))).get("tie_word_embeddings", False))
+    except Exception:
+        pass
     for p in sorted(glob.glob(os.path.join(wdir, "**", "*.safetensors"), recursive=True)):
         with open(p, "rb") as f:
             hlen = struct.unpack("<Q", f.read(8))[0]
             head = json.loads(f.read(hlen))
         for k, v in head.items():
-            if k != "__metadata__":
+            if k != "__metadata__" and not (tied and k.endswith("lm_head.weight")):  # tied: same matrix as embed_tokens
                 c = 1
                 for d in v["shape"]:
                     c *= d
@@ -182,6 +189,11 @@ class HFBackend:
 
     def chunk(self, samples):
         return max(1, self.bs // samples)
+
+    def generate_pair(self, questions, samples, temperature):
+        ta, la = self.generate(questions, samples, temperature, True) if self.has_adapter else ([], [])
+        tb, lb = self.generate(questions, samples, temperature, False)
+        return ta, la, tb, lb
 
 
 class VLLMBackend:
@@ -221,6 +233,30 @@ class VLLMBackend:
     def chunk(self, samples):
         return max(1, self.cfg["vllm_chunk"] // samples)
 
+    def generate_pair(self, questions, samples, temperature):
+        """Adapter and base requests in ONE vLLM call (one batch keeps the GPU full)."""
+        from vllm import SamplingParams
+        prompts = [self.tok.apply_chat_template([{"role": "system", "content": self.cfg["system"]},
+                                                 {"role": "user", "content": q}], tokenize=False,
+                                                add_generation_prompt=True, enable_thinking=False) for q in questions]
+        kw = dict(temperature=temperature, top_p=0.95, top_k=20) if temperature > 0 else dict(temperature=0.0)
+        sp = SamplingParams(n=samples, max_tokens=self.cfg["max_new_tokens"], seed=self.cfg["seed"], **kw)
+        if self.has_adapter:
+            outs = self.llm.generate(prompts + prompts, sp, lora_request=[self.lora] * len(prompts) + [None] * len(prompts),
+                                     use_tqdm=False)
+        else:
+            outs = [None] * len(prompts) + self.llm.generate(prompts, sp, use_tqdm=False)
+        def flat(os_):
+            t, l = [], []
+            for o in os_:
+                for c in o.outputs:
+                    t.append(c.text)
+                    l.append(len(c.token_ids))
+            return t, l
+        ta, la = flat(outs[:len(prompts)]) if self.has_adapter else ([], [])
+        tb, lb = flat(outs[len(prompts):])
+        return ta, la, tb, lb
+
 
 def make_backend(wdir, cfg):
     if cfg["backend"] in ("auto", "vllm"):
@@ -241,46 +277,48 @@ class Run:
         self.wdir, self.has_adapter = wdir, backend.has_adapter
         self.gens = []                     # every generation call: id, pass, sample, n_tokens, answer, text
         self.final = {}                    # id -> chosen answer
-        self.spec, self.votes, self.basea = {}, {}, {}
+        self.votes_a, self.votes_b = {}, {}
         self.passes_done = []
         self.nsamp = {}
 
-    def run_pass(self, name, ids, samples, temperature, adapter_on, deadline):
-        order = sorted(ids, key=lambda i: len(self.rows[i]["question"]))
-        step = self.backend.chunk(samples)
-        b = 0
-        while b < len(order):
-            if time.time() - T0 > deadline:
-                print(f"[{name}] deadline: {len(order) - b} puzzles skipped", flush=True)
-                break
+    def log_gen(self, rid, mode, rnd, t, n):
+        a = extract_answer(t)
+        self.nsamp[rid] = self.nsamp.get(rid, -1) + 1
+        self.gens.append({"id": rid, "pass": f"{mode}_r{rnd}", "sample": self.nsamp[rid],
+                          "n_tokens": int(n), "answer": a, "text": t})
+        (self.votes_a if mode == "adapter" else self.votes_b).setdefault(rid, []).append(a)
+
+    def run_round(self, rnd, samples, temperature, hard_deadline):
+        """One round = `samples` adapter answers + `samples` base answers for every puzzle. Returns False if cut."""
+        order = sorted(range(len(self.rows)), key=lambda i: len(self.rows[i]["question"]))
+        step = self.backend.chunk(2 * samples)
+        for b in range(0, len(order), step):
+            if time.time() - T0 > hard_deadline:
+                print(f"[round {rnd}] hard deadline: {len(order) - b} puzzles not done in this round", flush=True)
+                return False
             idx = order[b:b + step]
-            texts, lens = self.backend.generate([self.rows[i]["question"] for i in idx], samples, temperature, adapter_on)
+            ta, la, tb, lb = self.backend.generate_pair([self.rows[i]["question"] for i in idx], samples, temperature)
             for j, i in enumerate(idx):
                 rid = self.rows[i]["id"]
-                for s in range(samples):
-                    t, n = texts[j * samples + s], lens[j * samples + s]
-                    a = extract_answer(t)
-                    self.nsamp[rid] = self.nsamp.get(rid, -1) + 1
-                    self.gens.append({"id": rid, "pass": name, "sample": self.nsamp[rid],
-                                      "n_tokens": int(n), "answer": a, "text": t})
-                    yield rid, a
-            b += len(idx)
-            print(f"[{name}] {b}/{len(order)}  t={time.time() - T0:.0f}s", flush=True)
+                for s_ in range(samples):
+                    if ta:
+                        self.log_gen(rid, "adapter", rnd, ta[j * samples + s_], la[j * samples + s_])
+                    self.log_gen(rid, "base", rnd, tb[j * samples + s_], lb[j * samples + s_])
+            print(f"[round {rnd}] {min(b + step, len(order))}/{len(order)}  t={time.time() - T0:.0f}s", flush=True)
+        return True
 
     def choose(self, rid):
-        spec = self.spec.get(rid, "")
-        votes = [v for v in [spec] + self.votes.get(rid, []) if v]
-        if not votes:
-            return self.basea.get(rid, "")
-        keys = Counter(vote_key(v) for v in votes)
-        top, cnt = keys.most_common(1)[0]
-        unanimous = cnt == len(votes) and len(votes) == 1 + len(self.votes.get(rid, []))
-        if not unanimous and self.basea.get(rid):
-            return self.basea[rid]
-        # majority among adapter answers; ties -> greedy answer
-        if spec and keys[vote_key(spec)] == cnt:
-            return spec
-        return next(v for v in votes if vote_key(v) == top)
+        """Weighted majority over all model answers for this puzzle (adapter answers weigh adapter_weight)."""
+        score, first = Counter(), {}
+        for votes, w in ((self.votes_a.get(rid, []), self.cfg["adapter_weight"]), (self.votes_b.get(rid, []), 1.0)):
+            for v in votes:
+                if v:
+                    k = vote_key(v)
+                    score[k] += w
+                    first.setdefault(k, v)
+        if not score:
+            return ""
+        return first[score.most_common(1)[0][0]]
 
     def write(self):
         os.makedirs(self.out_dir, exist_ok=True)
@@ -325,32 +363,26 @@ def main():
     run.hashes = weight_hashes(a.weights_dir)
     run.n_params = count_params_from_files(a.weights_dir)
     print(f"loaded + hashed in {time.time() - T0:.0f}s; {len(rows)} puzzles; adapter={has_adapter}", flush=True)
-    allidx = list(range(len(rows)))
-
-    # Pass 1 (required): every puzzle gets an answer.
-    for rid, ans in run.run_pass("spec", allidx, 1, 0.0, True, cfg["hard_deadline_s"]):
-        run.spec[rid] = ans
-    run.passes_done.append("spec")
-    run.write()
-
-    # Pass 2 (optional): extra adapter samples for voting.
-    if has_adapter and cfg["vote_samples"] > 0:
-        for rid, ans in run.run_pass("votes", allidx, cfg["vote_samples"], cfg["vote_temperature"], True,
-                                     cfg["optional_pass_deadline_s"]):
-            run.votes.setdefault(rid, []).append(ans)
-        run.passes_done.append("votes")
+    # Rounds: each adds adapter + base answers for every puzzle; files are rewritten after each round.
+    # A new round starts only if the previous round's duration says it will finish before the optional deadline.
+    last = None
+    for rnd in range(1, cfg["max_rounds"] + 1):
+        greedy = rnd == 1 and cfg["first_round_greedy"]
+        n, temp = (1, 0.0) if greedy else (cfg["samples_per_round"], cfg["temperature"])
+        now = time.time() - T0
+        if rnd > 1 and last is not None:
+            expected = last * (n / max(1, prev_n))
+            if now + 1.1 * expected > cfg["optional_pass_deadline_s"]:
+                print(f"stop before round {rnd}: {now:.0f}s used, next round needs ~{expected:.0f}s", flush=True)
+                break
+        t_r = time.time()
+        complete = run.run_round(rnd, n, temp, cfg["hard_deadline_s"])
+        last, prev_n = time.time() - t_r, n
+        run.passes_done.append(f"round{rnd}{'' if complete else '_partial'}")
         run.write()
-
-        # Pass 3 (optional): base model only where the adapter's answers disagree.
-        if cfg["use_base_on_disagreement"]:
-            idmap = {r["id"]: i for i, r in enumerate(rows)}
-            dis = [idmap[rid] for rid in run.votes
-                   if len({vote_key(v) for v in [run.spec.get(rid, "")] + run.votes[rid]}) > 1]
-            print(f"disagreements: {len(dis)}/{len(rows)}", flush=True)
-            for rid, ans in run.run_pass("base", dis, 1, 0.0, False, cfg["optional_pass_deadline_s"]):
-                run.basea[rid] = ans
-            run.passes_done.append("base")
-            run.write()
+        print(f"round {rnd} took {last:.0f}s", flush=True)
+        if not complete:
+            break
     print(f"done in {time.time() - T0:.0f}s: {sum(1 for v in run.final.values() if v)}/{len(rows)} answered", flush=True)
 
 
