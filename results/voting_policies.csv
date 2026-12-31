@@ -1,0 +1,12 @@
+policy,generations_per_puzzle,objective,seen,harder,unseen,adapter
+A2 adapter greedy,1,0.4138,0.556,0.312,0.409,A2
+base greedy,1,0.4367,0.431,0.300,0.584,-
+base vote of 8,8,0.5083,0.512,0.350,0.668,-
+A2 vote of 8,8,0.5126,0.606,0.438,0.509,A2
+pool 2 adapter + 2 base,4,0.5173,0.581,0.388,0.589,A2
+pool 4 adapter + 4 base,8,0.5789,0.656,0.438,0.650,A2
+pool 8 adapter + 8 base,16,0.6030,0.650,0.475,0.682,A2
+gate on greedy agreement then greedy+3+3,5.96,0.5685,0.631,0.463,0.614,A2
+gate then sequential 2+2 rounds stop at margin 2 (solve.py),9.05,0.5971,0.656,0.487,0.648,A2
+pool 8 adapter + 8 base,16,0.5909,0.644,0.463,0.666,A
+weighted pool adapter x1.5,16,0.5975,0.662,0.475,0.657,A

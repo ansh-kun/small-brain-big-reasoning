@@ -1,0 +1,8 @@
+# Inference (solve.py). Tested on Kaggle: Python 3.13, torch 2.14, vllm 0.36.0, transformers 5.20.2, peft 0.21.2.
+# The organisers' image (Python 3.14, torch 2.13, transformers 5.19, peft 0.22, vLLM 0.32) is expected to work: solve.py
+# uses only standard vLLM / transformers / PEFT APIs and falls back to transformers + PEFT if vLLM fails to start.
+vllm
+transformers
+peft
+safetensors
+accelerate

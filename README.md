@@ -1,0 +1,90 @@
+# Small Brain, Big Reasoning — specialist + generalist voting
+
+Innov-AI-tion (Elan & nVision 2027, IIT Hyderabad). We fine-tune **Qwen3-1.7B** with a LoRA adapter to solve logic and aptitude puzzles.
+
+The central idea is simple. Fine-tuning makes the model a **specialist**: better on known puzzle families, worse on new ones. The untouched base model stays a **generalist**. Their mistakes differ, so at inference we let both vote. One model, one set of weights: the adapter is just switched on or off per request.
+
+| Setup (proxy set: 160 seen / 80 harder / 440 unseen-type puzzles) | Objective | Seen | Harder | Unseen |
+|---|---|---|---|---|
+| Base Qwen3-1.7B, greedy | 0.437 | 0.431 | 0.300 | 0.584 |
+| Our LoRA (A2) alone, greedy | 0.454 | 0.638 | 0.338 | 0.441 |
+| Base, vote of 8 | 0.496 | 0.500 | 0.338 | 0.657 |
+| **A2 + base pooled vote, 8 + 8 answers** | **0.603** | 0.650 | 0.475 | 0.682 |
+| solve.py policy: greedy pair, then 2 + 2 rounds only for unsettled puzzles (simulated) | 0.597 | 0.656 | 0.487 | 0.648 |
+
+The objective is the competition's weighted geometric mean over splits, computed with the official `evaluate.py`. Single-model rows come from `src/vllm_gen.py` runs. Pooled rows come from `tools/sim_policy.py`, which re-votes the same cached generations without a GPU. All numbers are in `results/`; each row points to its source.
+
+## Run it (organiser command)
+
+```
+pip install -r requirements.txt          # vllm, transformers, peft, safetensors
+python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weights/
+```
+
+- `weights/base` = official Qwen3-1.7B. `weights/adapter` = our LoRA. See Weights below.
+- Offline. vLLM backend, with automatic fallback to transformers + PEFT if vLLM fails.
+- Writes `predictions.csv`, `generations.jsonl` (every generation with its token count) and `run_info.json` (parameter count, SHA-256 of every weight file, config, versions). All three are rewritten after every round, so a stop at any time leaves valid files.
+- Every generation is at most 1024 new tokens. One fixed system prompt for all puzzles. The answer is the model's last `ANSWER:` line; no solver, retrieval, lookup or code execution.
+
+### What solve.py does
+1. **Round 1:** greedy answer from the adapter (specialist) and from the base (generalist) for every puzzle, in one mixed vLLM batch.
+2. A puzzle is **settled** when its leading answer is ahead by vote weight ≥ 2. After round 1 this means both models agree, which is about 1 puzzle in 3.
+3. **Rounds 2–4:** only unsettled puzzles get 2 more sampled answers from each model (T = 0.7, top-p 0.95, top-k 20).
+4. **Answer:** weighted majority over all answers (adapter answers weigh 1.25, so ties go to the specialist).
+5. **Time guard:** no new round after 95 min. A round in progress stops at 95 min (shortest puzzles first). Hard stop 112 min. Tested at 2,000 puzzles on a Kaggle T4: valid output, round 1 alone takes 39 min there. The RTX 4000 Ada is faster, so more rounds fit.
+
+All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json` next to it can override them.
+
+## Weights
+- Base: Qwen3-1.7B, Apache-2.0. Kaggle model `qwen-lm/qwen-3/transformers/1.7b/1` (same weights as Hugging Face `Qwen/Qwen3-1.7B`).
+- Adapter: Kaggle dataset `luka004/sbbr-final-adapter`, version 1 (private until organisers say otherwise).
+- Parameter count: **1,738,007,552** = 1,720,574,976 base (tied embeddings counted once) + 17,432,576 LoRA.
+- SHA-256 of every file: `logs/weight_hashes.txt`.
+
+## Training (reproducible on free Kaggle T4 × 2)
+Final adapter = **Run A2**: LoRA r 16, alpha 32, all linear layers. Trained on 8,000 puzzles from the kit's `train.jsonl` (seeded selection, seed 0; ids in `logs/final_runA2/selected_ids.txt`) with the kit's gold solutions. 1 epoch, lr 5 × 10⁻⁵ cosine, micro-batch 4 × grad-accum 2 × 2 GPUs (effective batch 16), max length 1536, fp16, 500 steps. Took 35.5 min on 2 × T4 (1.28 GPU-hours).
+
+```
+torchrun --nproc_per_node 2 src/train_sft.py --model <Qwen3-1.7B> --train <kit>/data/train.jsonl \
+  --out runs/runA2 --rank 16 --micro-bs 4 --grad-accum 2 --seed 0 --max-len 1536 --n 8000 --lr 5e-5 --save-steps 100
+```
+The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, with `JOB = {"tag": "runA2", "train_file": "train.jsonl", "args": ["--n", "8000", "--lr", "5e-5", "--save-steps", "100"]}`. Its config, loss/LR log, hardware and hashes are in `logs/final_runA2/`.
+
+## Experiments (details in the report)
+| Run | Data | Result |
+|---|---|---|
+| A | 4,000 gold, lr 1 × 10⁻⁴, 1 GPU | seen ↑, unseen ↓ (0.584 → 0.423) |
+| A2 (final) | 8,000 gold, lr 5 × 10⁻⁵ | best specialist: seen 0.638 |
+| B | 2,673 of the model's own shortest correct answers (self-distillation) | keeps unseen (0.618), seen barely moves |
+| B2 | B + gold fallback (3,622) | same pattern |
+| C | 2,400 gold + 1,606 self-distilled answers on other problem types | worse than A2 |
+| LoRA scaled ×0.5 / ×0.75 | A2 | worse than both ends |
+| Voting policies | cached generations, `tools/sim_policy.py` | pooling specialist + generalist is the big win |
+
+## Proxy evaluation
+`tools/build_proxy.py` builds `data_eval/tune.jsonl` (680) and `data_eval/confirm.jsonl` (980, held out):
+- seen = kit dev puzzles of difficulty 1–2, harder = difficulty 3
+- unseen = 11 BIG-Bench Hard tasks, chosen so no task matches a kit family
+
+## Data and models used (all disclosed)
+- Kit `train.jsonl` / `dev.jsonl` (organisers).
+- Qwen3-1.7B (Apache-2.0): base model, and the source of all self-generated answers.
+- BIG-Bench Hard (MIT): 11 tasks for the unseen proxy; `formal_fallacies`, `dyck_languages`, `word_sorting`, `geometric_shapes` as extra question pools (Run C only).
+- GSM8K train (MIT): question pool for self-distillation (Run C only).
+- No other model generated any training text. The final adapter is trained on kit data only.
+
+## Files
+| Path | What |
+|---|---|
+| `solve.py` | final inference |
+| `src/train_sft.py` | LoRA trainer (kit trainer + seed, DDP, adapter-only checkpoints, exact-rows mode) |
+| `src/vllm_gen.py` | batch generation + scoring with vLLM |
+| `src/eval_modes.py` | transformers-based scorer (thinking on/off, budgets) |
+| `tools/` | data builders (`build_proxy`, `build_rft`, `build_extra_pool`), `sim_policy` (voting simulator), `scale_adapter`, `collect_results` |
+| `kaggle_jobs/` | the exact Kaggle job scripts (`header.py` + one body per experiment) |
+| `data_eval/`, `data_extra/`, `data_rft/` | proxy sets, extra question pools, self-distillation training sets |
+| `logs/` | final training logs, hashes, 2,000-puzzle rehearsal `run_info.json` |
+| `results/` | `ablations.csv` (every checkpoint scored), `voting_policies.csv` |
+| `kit/` | organisers' starter kit code (evaluate, validate, baseline solve/train), unchanged |
+
+Credits: starter kit by the organisers; Qwen3 by the Qwen team; BIG-Bench Hard (Suzgun et al.); GSM8K (Cobbe et al.).

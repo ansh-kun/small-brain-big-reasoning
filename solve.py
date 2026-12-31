@@ -30,9 +30,10 @@ DEFAULT_CFG = {
     "lora_scale": 1.0,
     "samples_per_round": 2,       # per mode (adapter and base) per round
     "max_rounds": 4,              # up to 8 adapter + 8 base answers per puzzle
-    "first_round_greedy": True,   # round 1 = greedy adapter + greedy base, later rounds sample
+    "first_round_greedy": True,   # round 1 = greedy adapter + greedy base, later rounds sample (unsettled puzzles only)
     "temperature": 0.7,
-    "adapter_weight": 1.25,       # vote weight of an adapter answer (base answer = 1.0); >1 breaks ties toward adapter
+    "adapter_weight": 1.25,
+    "settle_margin": 2.0,         # stop sampling a puzzle once its leading answer is ahead by this much weight       # vote weight of an adapter answer (base answer = 1.0); >1 breaks ties toward adapter
     "optional_pass_deadline_s": 95 * 60,   # no optional batch starts after this
     "hard_deadline_s": 112 * 60,           # nothing starts after this
     "seed": 0,
@@ -288,9 +289,25 @@ class Run:
                           "n_tokens": int(n), "answer": a, "text": t})
         (self.votes_a if mode == "adapter" else self.votes_b).setdefault(rid, []).append(a)
 
-    def run_round(self, rnd, samples, temperature, hard_deadline):
-        """One round = `samples` adapter answers + `samples` base answers for every puzzle. Returns False if cut."""
-        order = sorted(range(len(self.rows)), key=lambda i: len(self.rows[i]["question"]))
+    def settled(self, rid):
+        """A puzzle needs no more answers when the leading answer is ahead by `settle_margin` vote weight
+        (after round 1 this means: adapter and base gave the same answer)."""
+        score = Counter()
+        for votes, w in ((self.votes_a.get(rid, []), self.cfg["adapter_weight"]), (self.votes_b.get(rid, []), 1.0)):
+            for v in votes:
+                if v:
+                    score[vote_key(v)] += w
+        top = score.most_common(2)
+        if not top:
+            return False
+        second = top[1][1] if len(top) > 1 else 0.0
+        return top[0][1] - second >= self.cfg["settle_margin"]
+
+    def run_round(self, rnd, samples, temperature, hard_deadline, only=None):
+        """One round = `samples` adapter answers + `samples` base answers per puzzle (all, or the `only` indices).
+        Returns False if cut by the deadline."""
+        pool = range(len(self.rows)) if only is None else only
+        order = sorted(pool, key=lambda i: len(self.rows[i]["question"]))
         step = self.backend.chunk(2 * samples)
         for b in range(0, len(order), step):
             if time.time() - T0 > hard_deadline:
@@ -370,14 +387,19 @@ def main():
         greedy = rnd == 1 and cfg["first_round_greedy"]
         n, temp = (1, 0.0) if greedy else (cfg["samples_per_round"], cfg["temperature"])
         now = time.time() - T0
-        if rnd > 1 and last is not None:
-            expected = last * (n / max(1, prev_n))
-            if now + 1.1 * expected > cfg["optional_pass_deadline_s"]:
-                print(f"stop before round {rnd}: {now:.0f}s used, next round needs ~{expected:.0f}s", flush=True)
+        only = None
+        if rnd > 1:
+            only = [i for i, r in enumerate(rows) if not run.settled(r["id"])]
+            print(f"round {rnd}: {len(only)}/{len(rows)} puzzles not settled yet", flush=True)
+            if not only:
+                break
+            # a round that cannot finish is still useful: it stops at the optional deadline (shortest puzzles first)
+            if now + 300 > cfg["optional_pass_deadline_s"]:
+                print(f"stop before round {rnd}: {now:.0f}s used, under 5 min left before the optional deadline", flush=True)
                 break
         t_r = time.time()
-        complete = run.run_round(rnd, n, temp, cfg["hard_deadline_s"])
-        last, prev_n = time.time() - t_r, n
+        complete = run.run_round(rnd, n, temp, cfg["optional_pass_deadline_s"] if rnd > 1 else cfg["hard_deadline_s"], only)
+        last, prev_n, prev_count = time.time() - t_r, n, (len(rows) if only is None else len(only))
         run.passes_done.append(f"round{rnd}{'' if complete else '_partial'}")
         run.write()
         print(f"round {rnd} took {last:.0f}s", flush=True)
