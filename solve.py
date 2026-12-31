@@ -10,7 +10,7 @@ Policy: specialist (adapter ON) + generalist (adapter OFF) voting. Settings in D
   rounds 2-4 : only puzzles not yet settled (leader ahead by vote weight >= 2) get 2 sampled answers per mode,
                with new sampling seeds each round
   answer     : weighted majority over all answers (adapter 1.25, base 1.0)
-  time guard : each batch's time is estimated before it starts; rounds 2-4 stop by 95 min, round 1 by 110 min
+  time guard : each batch's time is estimated before it starts; rounds 2-4 stop by 100 min, round 1 by 110 min
 Every answer is the text after the last 'ANSWER:' in a model generation. The code never reads the puzzle
 text except to place it in the chat prompt; answers are chosen only by comparing model outputs (voting).
 Output files are replaced atomically (temporary file + rename) after every round-1 batch and every round.
@@ -36,7 +36,7 @@ DEFAULT_CFG = {
     "temperature": 0.7,
     "adapter_weight": 1.25,
     "settle_margin": 2.0,         # stop sampling a puzzle once its leading answer is ahead by this much weight       # vote weight of an adapter answer (base answer = 1.0); >1 breaks ties toward adapter
-    "optional_pass_deadline_s": 95 * 60,   # no optional batch starts after this
+    "optional_pass_deadline_s": 100 * 60,  # rounds 2-4: no batch that would end after this
     "hard_deadline_s": 110 * 60,           # nothing starts after this
     "seed": 0,
     "backend": "auto",          # auto = vLLM if it loads, else transformers

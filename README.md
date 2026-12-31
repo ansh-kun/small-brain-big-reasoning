@@ -31,7 +31,7 @@ python solve.py --input test_inputs.jsonl --output-dir out/ --weights-dir weight
 2. A puzzle is **settled** when its leading answer is ahead by vote weight ≥ 2. After round 1 this means both models agree, which is about 1 puzzle in 3.
 3. **Rounds 2–4:** only unsettled puzzles get 2 more sampled answers from each model (T = 0.7, top-p 0.95, top-k 20). Each round uses new sampling seeds (0–1, 2–3, 4–5), so no round repeats an earlier one.
 4. **Answer:** weighted majority over all answers (adapter answers weigh 1.25, so ties go to the specialist).
-5. **Time guard:** before each batch, solve.py estimates the batch's time from the slowest batch so far, plus 30%. Rounds 2–4 stop by 95 min and round 1 by 110 min. Round-1 timing check on a Kaggle T4 (2,000 puzzles = the 1,000 dev questions twice): valid output, round 1 takes 39 min. Extra rounds on the RTX 4000 Ada are expected but not verified.
+5. **Time guard:** before each batch, solve.py estimates the batch's time from the slowest batch so far, plus 30%. Rounds 2–4 stop by 100 min and round 1 by 110 min. Round-1 timing check on a Kaggle T4 (2,000 puzzles = the 1,000 dev questions twice): valid output, round 1 takes 39 min. Extra rounds on the RTX 4000 Ada are expected but not verified.
 
 All settings are in `DEFAULT_CFG` at the top of `solve.py`; a `solve_config.json` next to it can override them.
 
