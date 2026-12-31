@@ -34,6 +34,9 @@ DEFAULT_CFG = {
     "optional_pass_deadline_s": 95 * 60,   # no optional batch starts after this
     "hard_deadline_s": 112 * 60,           # nothing starts after this
     "seed": 0,
+    "backend": "auto",          # auto = vLLM if it loads, else transformers
+    "vllm_chunk": 512,          # prompts per vLLM call (deadline checked between calls)
+    "vllm_gpu_mem": 0.85,
 }
 ANSWER_RE = re.compile(r"ANSWER[*_`]*\s*[:：]\s*(.+)", re.IGNORECASE)
 NESTED_RE = re.compile(r"[*_`#\s]*(?:final\s+)?ANSWER[*_`]*\s*[:：]\s*(.+)", re.IGNORECASE)
@@ -132,10 +135,110 @@ def generate(tok, model, cfg, questions, samples=1, temperature=0.0):
     return [tok.decode(x, skip_special_tokens=True) for x in g], lens
 
 
+def count_params_from_files(wdir):
+    """Parameter count read from the safetensors headers of every weight file (base + adapter).
+    Tensors that share storage are stored once on disk, so tied embeddings count once."""
+    import struct
+    n = 0
+    for p in sorted(glob.glob(os.path.join(wdir, "**", "*.safetensors"), recursive=True)):
+        with open(p, "rb") as f:
+            hlen = struct.unpack("<Q", f.read(8))[0]
+            head = json.loads(f.read(hlen))
+        for k, v in head.items():
+            if k != "__metadata__":
+                c = 1
+                for d in v["shape"]:
+                    c *= d
+                n += c
+    return n
+
+
+class HFBackend:
+    name = "transformers"
+
+    def __init__(self, wdir, cfg):
+        self.cfg = cfg
+        self.tok, self.model, self.has_adapter = load(wdir, cfg)
+        self.bs = cfg["batch"]
+
+    def generate(self, questions, samples, temperature, adapter_on):
+        ctx = self.model.disable_adapter() if (self.has_adapter and not adapter_on) else torch.no_grad()
+        texts, lens, b = [], [], 0
+        with ctx:
+            while b < len(questions):
+                bs = max(1, self.bs // samples)
+                try:
+                    t, l = generate(self.tok, self.model, self.cfg, questions[b:b + bs], samples, temperature)
+                except torch.cuda.OutOfMemoryError:
+                    torch.cuda.empty_cache()
+                    if self.bs == 1:
+                        raise
+                    self.bs = max(1, self.bs // 2)
+                    continue
+                texts += t
+                lens += l
+                b += bs
+        return texts, lens
+
+    def chunk(self, samples):
+        return max(1, self.bs // samples)
+
+
+class VLLMBackend:
+    name = "vllm"
+
+    def __init__(self, wdir, cfg):
+        from vllm import LLM, SamplingParams  # noqa: F401
+        self.cfg = cfg
+        base, adapter = os.path.join(wdir, "base"), os.path.join(wdir, "adapter")
+        self.has_adapter = os.path.isdir(adapter)
+        major = torch.cuda.get_device_capability(0)[0]
+        self.llm = LLM(model=base, dtype="bfloat16" if major >= 8 else "float16", max_model_len=3072,
+                       gpu_memory_utilization=cfg["vllm_gpu_mem"], seed=cfg["seed"],
+                       enable_lora=self.has_adapter, max_lora_rank=64, enable_prefix_caching=True)
+        self.tok = self.llm.get_tokenizer()
+        self.lora = None
+        if self.has_adapter:
+            from vllm.lora.request import LoRARequest
+            self.lora = LoRARequest("adapter", 1, adapter)
+        self.model = None
+
+    def generate(self, questions, samples, temperature, adapter_on):
+        from vllm import SamplingParams
+        prompts = [self.tok.apply_chat_template([{"role": "system", "content": self.cfg["system"]},
+                                                 {"role": "user", "content": q}], tokenize=False,
+                                                add_generation_prompt=True, enable_thinking=False) for q in questions]
+        kw = dict(temperature=temperature, top_p=0.95, top_k=20) if temperature > 0 else dict(temperature=0.0)
+        sp = SamplingParams(n=samples, max_tokens=self.cfg["max_new_tokens"], seed=self.cfg["seed"], **kw)
+        outs = self.llm.generate(prompts, sp, lora_request=self.lora if adapter_on else None, use_tqdm=False)
+        texts, lens = [], []
+        for o in outs:
+            for c in o.outputs:
+                texts.append(c.text)
+                lens.append(len(c.token_ids))
+        return texts, lens
+
+    def chunk(self, samples):
+        return max(1, self.cfg["vllm_chunk"] // samples)
+
+
+def make_backend(wdir, cfg):
+    if cfg["backend"] in ("auto", "vllm"):
+        try:
+            b = VLLMBackend(wdir, cfg)
+            print("backend: vllm", flush=True)
+            return b
+        except Exception as e:  # vLLM missing or unsupported GPU -> transformers
+            if cfg["backend"] == "vllm":
+                raise
+            print(f"vLLM unavailable ({type(e).__name__}: {str(e)[:200]}); using transformers", flush=True)
+    return HFBackend(wdir, cfg)
+
+
 class Run:
-    def __init__(self, rows, out_dir, tok, model, cfg, wdir, has_adapter):
-        self.rows, self.out_dir, self.tok, self.model, self.cfg = rows, out_dir, tok, model, cfg
-        self.wdir, self.has_adapter = wdir, has_adapter
+    def __init__(self, rows, out_dir, backend, cfg, wdir):
+        self.rows, self.out_dir, self.backend, self.cfg = rows, out_dir, backend, cfg
+        self.wdir, self.has_adapter = wdir, backend.has_adapter
         self.gens = []                     # every generation call: id, pass, sample, n_tokens, answer, text
         self.final = {}                    # id -> chosen answer
         self.spec, self.votes, self.basea = {}, {}, {}
@@ -143,37 +246,26 @@ class Run:
         self.nsamp = {}
 
     def run_pass(self, name, ids, samples, temperature, adapter_on, deadline):
-        bs = max(1, self.cfg["batch"] // samples)
         order = sorted(ids, key=lambda i: len(self.rows[i]["question"]))
-        b, done = 0, 0
-        ctx = self.model.disable_adapter() if (self.has_adapter and not adapter_on) else torch.no_grad()
-        with ctx:
-            while b < len(order):
-                if time.time() - T0 > deadline:
-                    print(f"[{name}] deadline: {len(order) - b} puzzles skipped", flush=True)
-                    break
-                idx = order[b:b + bs]
-                try:
-                    texts, lens = generate(self.tok, self.model, self.cfg, [self.rows[i]["question"] for i in idx],
-                                           samples, temperature)
-                except torch.cuda.OutOfMemoryError:
-                    torch.cuda.empty_cache()
-                    if bs == 1:
-                        raise
-                    bs = max(1, bs // 2)
-                    continue
-                for j, i in enumerate(idx):
-                    rid = self.rows[i]["id"]
-                    for s in range(samples):
-                        t, n = texts[j * samples + s], lens[j * samples + s]
-                        a = extract_answer(t)
-                        self.nsamp[rid] = self.nsamp.get(rid, -1) + 1
-                        self.gens.append({"id": rid, "pass": name, "sample": self.nsamp[rid],
-                                          "n_tokens": int(n), "answer": a, "text": t})
-                        yield rid, a
-                b += len(idx)
-                done += len(idx)
-                print(f"[{name}] {done}/{len(order)}  t={time.time() - T0:.0f}s", flush=True)
+        step = self.backend.chunk(samples)
+        b = 0
+        while b < len(order):
+            if time.time() - T0 > deadline:
+                print(f"[{name}] deadline: {len(order) - b} puzzles skipped", flush=True)
+                break
+            idx = order[b:b + step]
+            texts, lens = self.backend.generate([self.rows[i]["question"] for i in idx], samples, temperature, adapter_on)
+            for j, i in enumerate(idx):
+                rid = self.rows[i]["id"]
+                for s in range(samples):
+                    t, n = texts[j * samples + s], lens[j * samples + s]
+                    a = extract_answer(t)
+                    self.nsamp[rid] = self.nsamp.get(rid, -1) + 1
+                    self.gens.append({"id": rid, "pass": name, "sample": self.nsamp[rid],
+                                      "n_tokens": int(n), "answer": a, "text": t})
+                    yield rid, a
+            b += len(idx)
+            print(f"[{name}] {b}/{len(order)}  t={time.time() - T0:.0f}s", flush=True)
 
     def choose(self, rid):
         spec = self.spec.get(rid, "")
@@ -203,11 +295,12 @@ class Run:
             for g in self.gens:
                 f.write(json.dumps(g, ensure_ascii=False) + "\n")
         ntok = sum(g["n_tokens"] for g in self.gens)
-        info = {"n_params": n_unique_params(self.model), "weights_dir": os.path.abspath(self.wdir),
+        info = {"n_params": self.n_params, "backend": self.backend.name, "weights_dir": os.path.abspath(self.wdir),
                 "adapter": self.has_adapter, "weight_sha256": self.hashes, "n_puzzles": len(self.rows),
                 "n_answered": sum(1 for v in self.final.values() if v), "n_generations": len(self.gens),
                 "mean_generated_tokens_per_puzzle": ntok / max(1, len(self.rows)), "passes_done": self.passes_done,
-                "config": self.cfg, "gpu": torch.cuda.get_device_name(0), "torch": torch.__version__,
+                "config": self.cfg, "gpu": torch.cuda.get_device_name(0),
+                "vllm": __import__("vllm").__version__ if self.backend.name == "vllm" else None, "torch": torch.__version__,
                 "transformers": transformers.__version__, "python": platform.python_version(),
                 "wall_seconds": round(time.time() - T0, 1)}
         with open(os.path.join(self.out_dir, "run_info.json"), "w") as f:
@@ -226,9 +319,11 @@ def main():
         cfg.update(json.load(open(a.config)))
     transformers.set_seed(cfg["seed"])
     rows = [json.loads(l) for l in open(a.input) if l.strip()]
-    tok, model, has_adapter = load(a.weights_dir, cfg)
-    run = Run(rows, a.output_dir, tok, model, cfg, a.weights_dir, has_adapter)
+    backend = make_backend(a.weights_dir, cfg)
+    has_adapter = backend.has_adapter
+    run = Run(rows, a.output_dir, backend, cfg, a.weights_dir)
     run.hashes = weight_hashes(a.weights_dir)
+    run.n_params = count_params_from_files(a.weights_dir)
     print(f"loaded + hashed in {time.time() - T0:.0f}s; {len(rows)} puzzles; adapter={has_adapter}", flush=True)
     allidx = list(range(len(rows)))
 

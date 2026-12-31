@@ -154,7 +154,8 @@ def main():
     tf_ver = tuple(int(x) for x in transformers.__version__.split(".")[:2])
     dtype_kw = "dtype" if tf_ver >= (4, 56) else "torch_dtype"
     warmup = {"warmup_steps": 0.03} if tf_ver >= (5, 0) else {"warmup_ratio": 0.03}
-    model = AutoModelForCausalLM.from_pretrained(args.model, device_map={"": 0}, **{dtype_kw: dtype})
+    model = AutoModelForCausalLM.from_pretrained(args.model, device_map={"": int(os.environ.get("LOCAL_RANK", 0))},
+                                                 **{dtype_kw: dtype})
     model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
     model = get_peft_model(model, LoraConfig(
@@ -171,11 +172,13 @@ def main():
         lr_scheduler_type="cosine", logging_steps=25, seed=args.seed, data_seed=args.seed,
         **({"save_strategy": "steps", "save_steps": args.save_steps, "save_only_model": True}
            if args.save_steps else {"save_strategy": "no"}), **warmup,
-        fp16=not args.bf16, bf16=args.bf16, report_to=[], remove_unused_columns=False, dataloader_num_workers=0)
+        fp16=not args.bf16, bf16=args.bf16, report_to=[], remove_unused_columns=False, dataloader_num_workers=0, ddp_find_unused_parameters=False)
     t0 = time.time()
     trainer = Trainer(model=model, args=targs, train_dataset=ListDS(enc), data_collator=collate)
     out = trainer.train()
     secs = time.time() - t0
+    if not trainer.is_world_process_zero():
+        return
     model.save_pretrained(os.path.join(args.out, "adapter"))
     tok.save_pretrained(os.path.join(args.out, "adapter"))
     m = dict(model=args.model, n=len(enc), epochs=args.epochs, seconds=secs, train_loss=out.training_loss,
