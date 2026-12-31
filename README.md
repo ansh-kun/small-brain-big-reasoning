@@ -88,6 +88,7 @@ The exact Kaggle job is `kaggle_jobs/header.py` + `kaggle_jobs/body_train.py`, w
 - GSM8K train (MIT): question pool for self-distillation (Run C only).
 - No other model generated any training text. The final adapter is trained on kit data only.
 - AI coding assistants were used for code and report drafting.
+- The demo video was recorded before the final swap and shows the earlier adapter A2 (0.59, 1.74 B). The final adapter F3 gives better results (measured 0.623, 1.76 B).
 
 ## Files
 | Path | What |
